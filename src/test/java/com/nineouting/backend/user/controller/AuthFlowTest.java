@@ -176,8 +176,14 @@ class AuthFlowTest {
     }
 
     @Test
-    void 비밀번호에_특수문자는_쓸_수_없다() throws Exception {
-        postJson("/api/auth/signup", signupBody(newEmail(), "p@ss-w0rd!#"))
+    void 비밀번호에_특수문자는_쓸_수_있고_공백과_한글은_쓸_수_없다() throws Exception {
+        // 2026-11-29 사용자 결정으로 특수문자를 허용한다
+        postJson("/internal/admin/users", signupBody(newEmail(), "p@ss-w0rd!#"))
+                .andExpect(status().isCreated());
+        postJson("/api/auth/signup", signupBody(newEmail(), "pass w0rd1"))
+                .andExpect(status().isBadRequest())
+                .andExpect(jsonPath("$.data[0].field").value("password"));
+        postJson("/api/auth/signup", signupBody(newEmail(), "비밀번호pass1"))
                 .andExpect(status().isBadRequest())
                 .andExpect(jsonPath("$.data[0].field").value("password"));
     }
