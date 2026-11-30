@@ -1,9 +1,11 @@
 # syntax=docker/dockerfile:1
 # Package only the application produced by the successful CI build job.
 FROM eclipse-temurin:21-jre-alpine
+# Apply security fixes for the runtime XML/compression libraries.
+RUN apk upgrade --no-cache libexpat zlib
 WORKDIR /app
 
-RUN addgroup -S app && adduser -S -G app -H app
+RUN addgroup -S -g 10001 app && adduser -S -u 10001 -G app -H app
 
 COPY app.jar app.jar.sha256 ./
 RUN sha256sum -c app.jar.sha256 && rm app.jar.sha256
