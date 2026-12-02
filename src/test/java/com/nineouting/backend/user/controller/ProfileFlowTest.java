@@ -1,6 +1,7 @@
 package com.nineouting.backend.user.controller;
 
 import static org.assertj.core.api.Assertions.assertThat;
+import static org.hamcrest.Matchers.not;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.delete;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.get;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.patch;
@@ -26,6 +27,7 @@ import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.boot.test.context.SpringBootTest;
 import org.springframework.boot.webmvc.test.autoconfigure.AutoConfigureMockMvc;
 import org.springframework.context.annotation.Import;
+import org.springframework.data.redis.core.StringRedisTemplate;
 import org.springframework.http.HttpHeaders;
 import org.springframework.http.MediaType;
 import org.springframework.test.context.ActiveProfiles;
@@ -50,6 +52,9 @@ class ProfileFlowTest {
 
     @Autowired
     ProfileImageStorage profileImageStorage;
+
+    @Autowired
+    StringRedisTemplate redis;
 
     private final HttpClient httpClient = HttpClient.newHttpClient();
 
@@ -81,6 +86,10 @@ class ProfileFlowTest {
     @Test
     void 비밀번호를_바꾸면_새_비밀번호로_로그인되고_기존_로그인은_끊긴다() throws Exception {
         LoggedIn me = signupAndLogin();
+        // REQ-116 마지막 변경 날짜: 가입 때 정하고 바꾸면 갱신
+        String signedUpAt = JsonPath.read(perform(me, get("/api/users/me")).andReturn().getResponse().getContentAsString(),
+                "$.data.passwordChangedAt");
+        assertThat(signedUpAt).isNotBlank();
 
         perform(me, putJson("/api/users/me/password", "{\"currentPassword\":\"wrong1234\",\"newPassword\":\"changed123\"}"))
                 .andExpect(status().isBadRequest())
@@ -89,8 +98,27 @@ class ProfileFlowTest {
         perform(me, putJson("/api/users/me/password", "{\"currentPassword\":\"%s\",\"newPassword\":\"changed123\"}".formatted(PASSWORD)))
                 .andExpect(status().isOk());
 
+        String changedAt = JsonPath.read(perform(me, get("/api/users/me")).andReturn().getResponse().getContentAsString(),
+                "$.data.passwordChangedAt");
+        assertThat(changedAt).isGreaterThan(signedUpAt);
+
         mockMvc.perform(post("/api/auth/refresh").cookie(me.refresh)).andExpect(status().isUnauthorized());
         login(me.email, "changed123").andExpect(status().isOk());
+        // 설정 › 프로필 "마지막 변경" 날짜가 바뀐다
+        perform(me, get("/api/users/me")).andExpect(jsonPath("$.data.passwordChangedAt").value(not(signedUpAt)));
+    }
+
+    @Test
+    void 탈퇴하면_계정과_사진이_지워지고_다시_로그인할_수_없다() throws Exception {
+        LoggedIn me = signupAndLogin();
+        String key = upload(me, "image/png", new byte[] {1});
+        perform(me, putJson("/api/users/me/profile-image", "{\"imageKey\":\"%s\"}".formatted(key))).andExpect(status().isOk());
+
+        perform(me, delete("/api/users/me")).andExpect(status().isOk());
+
+        assertThat(profileImageStorage.size(key)).isEmpty();
+        mockMvc.perform(post("/api/auth/refresh").cookie(me.refresh)).andExpect(status().isUnauthorized());
+        login(me.email, PASSWORD).andExpect(status().isUnauthorized());
     }
 
     @Test
@@ -115,11 +143,36 @@ class ProfileFlowTest {
     }
 
     @Test
+    void 기본_캐릭터를_고르면_화면의_정적_파일_주소를_주고_올린_사진은_지운다() throws Exception {
+        LoggedIn me = signupAndLogin();
+        String uploaded = upload(me, "image/png", new byte[] {1});
+        perform(me, putJson("/api/users/me/profile-image", "{\"imageKey\":\"%s\"}".formatted(uploaded))).andExpect(status().isOk());
+
+        perform(me, putJson("/api/users/me/profile-image", "{\"imageKey\":\"default/03\"}"))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.data.profileImageUrl").value("/avatars/03.png"));
+        assertThat(profileImageStorage.size(uploaded)).isEmpty();
+        perform(me, get("/api/users/me")).andExpect(jsonPath("$.data.profileImageUrl").value("/avatars/03.png"));
+        mockMvc.perform(get("/internal/users").param("ids", String.valueOf(me.userId)))
+                .andExpect(jsonPath("$.data[0].profileImageUrl").value("/avatars/03.png"));
+
+        // 없는 번호는 남의 경로처럼 막는다
+        perform(me, putJson("/api/users/me/profile-image", "{\"imageKey\":\"default/10\"}"))
+                .andExpect(status().isForbidden());
+
+        perform(me, delete("/api/users/me/profile-image")).andExpect(status().isOk());
+        perform(me, get("/api/users/me")).andExpect(jsonPath("$.data.profileImageUrl").doesNotExist());
+    }
+
+    @Test
     void 프로필_사진_등록_조건을_검사한다() throws Exception {
         LoggedIn me = signupAndLogin();
         LoggedIn other = signupAndLogin();
 
         perform(me, postJson("/api/users/me/profile-image/upload-url", "{\"contentType\":\"image/gif\"}"))
+                .andExpect(jsonPath("$.code").value("UNSUPPORTED_IMAGE_TYPE"));
+        // 디자인 11: JPG, PNG만
+        perform(me, postJson("/api/users/me/profile-image/upload-url", "{\"contentType\":\"image/webp\"}"))
                 .andExpect(jsonPath("$.code").value("UNSUPPORTED_IMAGE_TYPE"));
 
         String notUploaded = JsonPath.read(perform(me, postJson("/api/users/me/profile-image/upload-url", "{\"contentType\":\"image/png\"}"))
@@ -155,40 +208,41 @@ class ProfileFlowTest {
     }
 
     @Test
-    void 워크스페이스마다_이름_소속_사진을_따로_정하고_비우면_계정_프로필로_돌아간다() throws Exception {
+    void 다른_서비스용_조회는_캐시하고_프로필이_바뀌면_새_값을_준다() throws Exception {
+        LoggedIn me = signupAndLogin();
+        mockMvc.perform(get("/internal/users").param("ids", String.valueOf(me.userId)))
+                .andExpect(jsonPath("$.data[0].name").value("테스터"));
+        assertThat(redis.hasKey("user-summary:" + me.userId)).isTrue();
+
+        // 캐시에서 읽어도 같은 모양
+        mockMvc.perform(get("/internal/users").param("ids", String.valueOf(me.userId)))
+                .andExpect(jsonPath("$.data[0].name").value("테스터"))
+                .andExpect(jsonPath("$.data[0].email").value(me.email));
+
+        perform(me, patchJson("/api/users/me", "{\"name\":\"새이름\"}")).andExpect(status().isOk());
+        assertThat(redis.hasKey("user-summary:" + me.userId)).isFalse();
+        mockMvc.perform(get("/internal/users").param("ids", String.valueOf(me.userId)))
+                .andExpect(jsonPath("$.data[0].name").value("새이름"));
+
+        perform(me, putJson("/api/users/me/profile-image", "{\"imageKey\":\"default/05\"}")).andExpect(status().isOk());
+        mockMvc.perform(get("/internal/users").param("ids", String.valueOf(me.userId)))
+                .andExpect(jsonPath("$.data[0].profileImageUrl").value("/avatars/05.png"));
+
+        perform(me, delete("/api/users/me")).andExpect(status().isOk());
+        mockMvc.perform(get("/internal/users").param("ids", String.valueOf(me.userId)))
+                .andExpect(jsonPath("$.data.length()").value(0));
+    }
+
+    @Test
+    void 프로필은_모든_워크스페이스에_공통이다() throws Exception {
         LoggedIn me = signupAndLogin();
         perform(me, patchJson("/api/users/me", "{\"affiliation\":\"개발팀\"}")).andExpect(status().isOk());
-        long workspaceId = 77;
 
-        perform(me, get("/api/users/me/workspaces/" + workspaceId + "/profile"))
-                .andExpect(jsonPath("$.data.name").value("테스터"))
-                .andExpect(jsonPath("$.data.customName").value(false));
-        perform(me, patchJson("/api/users/me/workspaces/" + workspaceId + "/profile", "{\"name\":\"김PM\",\"affiliation\":\"기획팀\"}"))
-                .andExpect(jsonPath("$.data.name").value("김PM"))
-                .andExpect(jsonPath("$.data.affiliation").value("기획팀"))
-                .andExpect(jsonPath("$.data.customName").value(true));
-        String imageKey = upload(me, "image/png", new byte[] {7});
-        perform(me, putJson("/api/users/me/workspaces/" + workspaceId + "/profile/image", "{\"imageKey\":\"%s\"}".formatted(imageKey)))
-                .andExpect(jsonPath("$.data.customProfileImage").value(true));
-
-        // 다른 서비스는 workspaceId를 주면 그 워크스페이스의 값을, 안 주면 계정 프로필을 받는다
-        mockMvc.perform(get("/internal/users").param("ids", me.userId.toString()).param("workspaceId", String.valueOf(workspaceId)))
-                .andExpect(jsonPath("$.data[0].name").value("김PM"))
-                .andExpect(jsonPath("$.data[0].affiliation").value("기획팀"))
-                .andExpect(jsonPath("$.data[0].profileImageUrl").isNotEmpty());
-        mockMvc.perform(get("/internal/users").param("ids", me.userId.toString()))
+        // 워크스페이스별 프로필은 없다 (REQ-114, 2026-11-18 시트)
+        perform(me, get("/api/users/me/workspaces/77/profile")).andExpect(status().is4xxClientError());
+        mockMvc.perform(get("/internal/users").param("ids", me.userId.toString()).param("workspaceId", "77"))
                 .andExpect(jsonPath("$.data[0].name").value("테스터"))
-                .andExpect(jsonPath("$.data[0].affiliation").value("개발팀"))
-                .andExpect(jsonPath("$.data[0].profileImageUrl").doesNotExist());
-        mockMvc.perform(get("/internal/users").param("ids", me.userId.toString()).param("workspaceId", "78"))
-                .andExpect(jsonPath("$.data[0].name").value("테스터"));
-
-        perform(me, patchJson("/api/users/me/workspaces/" + workspaceId + "/profile", "{\"name\":\"\"}"))
-                .andExpect(jsonPath("$.data.name").value("테스터"))
-                .andExpect(jsonPath("$.data.affiliation").value("기획팀"));
-        perform(me, delete("/api/users/me/workspaces/" + workspaceId + "/profile/image"))
-                .andExpect(jsonPath("$.data.customProfileImage").value(false));
-        assertThat(profileImageStorage.size(imageKey)).isEmpty();
+                .andExpect(jsonPath("$.data[0].affiliation").value("개발팀"));
     }
 
     private String upload(LoggedIn user, String contentType, byte[] content) throws Exception {
