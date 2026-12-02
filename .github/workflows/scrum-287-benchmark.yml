@@ -43,21 +43,21 @@ jobs:
       GRADLE_USER_HOME: ${{ github.workspace }}/benchmark-tmp/scrum-287-gradle
     steps:
       - name: Checkout benchmark controls
-        uses: actions/checkout@v4
+        uses: actions/checkout@v7
         with:
           path: control
           persist-credentials: false
       - name: Checkout fixed application source
-        uses: actions/checkout@v4
+        uses: actions/checkout@v7
         with:
           ref: ${{ env.SOURCE_SHA }}
           path: source
           persist-credentials: false
-      - uses: actions/setup-java@v4
+      - uses: actions/setup-java@v6
         with:
           distribution: temurin
           java-version: '21.0.13+9'
-      - uses: actions/setup-python@v5
+      - uses: actions/setup-python@v7
         with:
           python-version: '3.12'
       - name: Validate identity and freeze recipes
@@ -74,7 +74,7 @@ jobs:
           python control/scripts/benchmark/measure.py artifact --method "$METHOD" --source "$SOURCE" --results "$RESULTS" --artifact "$JAR_DIR" --archive "$ARCHIVE"
       - name: Upload tested application
         if: inputs.method == 'reuse'
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v7
         with:
           name: tested-application-${{ github.run_id }}-${{ github.run_attempt }}
           path: ${{ env.JAR_DIR }}
@@ -82,7 +82,7 @@ jobs:
           retention-days: 1
       - name: Save build measurements
         if: always()
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v7
         with:
           name: build-measurements-${{ github.run_id }}-${{ github.run_attempt }}
           path: ${{ env.RESULTS }}
@@ -95,36 +95,36 @@ jobs:
     timeout-minutes: 45
     steps:
       - name: Checkout benchmark controls
-        uses: actions/checkout@v4
+        uses: actions/checkout@v7
         with:
           path: control
           persist-credentials: false
       - name: Checkout fixed application source
-        uses: actions/checkout@v4
+        uses: actions/checkout@v7
         with:
           ref: ${{ env.SOURCE_SHA }}
           path: source
           persist-credentials: false
-      - uses: actions/setup-python@v5
+      - uses: actions/setup-python@v7
         with:
           python-version: '3.12'
       - name: Download build measurements and reference hashes
-        uses: actions/download-artifact@v4
+        uses: actions/download-artifact@v8
         with:
           name: build-measurements-${{ github.run_id }}-${{ github.run_attempt }}
           path: ${{ env.RESULTS }}
       - name: Download tested application
         if: inputs.method == 'reuse'
-        uses: actions/download-artifact@v4
+        uses: actions/download-artifact@v8
         with:
           name: tested-application-${{ github.run_id }}-${{ github.run_attempt }}
           path: ${{ env.JAR_DIR }}
-      - uses: docker/setup-qemu-action@v3
+      - uses: docker/setup-qemu-action@v4
         with:
           platforms: arm64
           cache-image: false
           image: docker.io/tonistiigi/binfmt@sha256:400a4873b838d1b89194d982c45e5fb3cda4593fbfd7e08a02e76b03b21166f0
-      - uses: docker/setup-buildx-action@v3
+      - uses: docker/setup-buildx-action@v4
         with:
           version: v0.39.0
           driver-opts: image=docker.io/moby/buildkit@sha256:aa632b921ef07411d2cb77292cd34213d4f7b384001d6fceef1e1f25bf9752bb
@@ -139,7 +139,7 @@ jobs:
           python control/scripts/benchmark/verify_image.py --archive "$ARCHIVE" --reference "$RESULTS/reference.json" --output "$RESULTS/image-verification.json"
       - name: Save image measurements
         if: always()
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v7
         with:
           name: image-measurements-${{ github.run_id }}-${{ github.run_attempt }}
           path: ${{ env.RESULTS }}
