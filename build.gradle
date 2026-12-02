@@ -10,8 +10,8 @@ version = '0.0.1'
 
 ext {
     commonVersion = '0.10.0'
-    jjwtVersion = '0.12.6'
-    awsSdkVersion = '2.55.0'
+    jjwtVersion = '0.13.0'
+    awsSdkVersion = '2.59.11'
 }
 
 java {
