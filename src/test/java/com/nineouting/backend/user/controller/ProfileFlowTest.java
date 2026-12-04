@@ -95,6 +95,11 @@ class ProfileFlowTest {
                 .andExpect(status().isBadRequest())
                 .andExpect(jsonPath("$.code").value("PASSWORD_MISMATCH"));
 
+        // MSG-014 지금과 같은 비밀번호로는 바꿀 수 없다
+        perform(me, putJson("/api/users/me/password", "{\"currentPassword\":\"%s\",\"newPassword\":\"%s\"}".formatted(PASSWORD, PASSWORD)))
+                .andExpect(status().isBadRequest())
+                .andExpect(jsonPath("$.code").value("SAME_AS_OLD_PASSWORD"));
+
         perform(me, putJson("/api/users/me/password", "{\"currentPassword\":\"%s\",\"newPassword\":\"changed123\"}".formatted(PASSWORD)))
                 .andExpect(status().isOk());
 
