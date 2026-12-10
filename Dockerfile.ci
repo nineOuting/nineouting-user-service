@@ -1,6 +1,7 @@
 # syntax=docker/dockerfile:1
 # Package only the application produced by the successful CI build job.
 FROM eclipse-temurin:21-jre-alpine
+LABEL org.opencontainers.image.title="NineOuting user service"
 # Apply security fixes for the runtime XML/compression/TLS libraries (OpenSSL CVE-2026-124709, 2026-12-02)
 # and busybox (CVE-2026-140044, 2026-12-02).
 RUN apk upgrade --no-cache libexpat zlib openssl libssl3 libcrypto3 busybox busybox-binsh ssl_client sqlite-libs
