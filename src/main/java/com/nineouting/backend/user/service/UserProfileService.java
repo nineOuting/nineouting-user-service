@@ -65,6 +65,10 @@ public class UserProfileService {
         if (!passwordEncoder.matches(currentPassword, user.getPasswordHash())) {
             throw new BusinessException(UserErrorCode.PASSWORD_MISMATCH);
         }
+        // MSG-014 지금 비밀번호와 같은 비밀번호로는 바꾸지 않는다 (2026-12-03 QA 140)
+        if (passwordEncoder.matches(newPassword, user.getPasswordHash())) {
+            throw new BusinessException(UserErrorCode.SAME_AS_OLD_PASSWORD);
+        }
         user.changePassword(passwordEncoder.encode(newPassword));
         refreshTokenStore.revokeAll(userId);
     }
